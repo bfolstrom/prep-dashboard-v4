@@ -1,0 +1,26 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() { return request.auth != null; }
+    function isOwner(userId) { return isSignedIn() && request.auth.uid == userId; }
+    
+    function isValidUserProfile(data) {
+      return data.keys().hasAny(['shoppingList', 'notes', 'updatedAt', 'lastPeriodStart', 'cycleLength'])
+        && (data.shoppingList == null || data.shoppingList is list)
+        && (data.notes == null || data.notes is string)
+        && (data.lastPeriodStart == null || data.lastPeriodStart is string)
+        && (data.cycleLength == null || data.cycleLength is number);
+    }
+
+    match /users/{userId} {
+      allow get: if isOwner(userId);
+      allow create: if isOwner(userId) && isValidUserProfile(request.resource.data);
+      allow update: if isOwner(userId) && isValidUserProfile(request.resource.data) 
+                    && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['shoppingList', 'notes', 'updatedAt', 'lastPeriodStart', 'cycleLength']);
+    }
+  }
+}

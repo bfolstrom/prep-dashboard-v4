@@ -1,0 +1,182 @@
+import React, { useState, useEffect } from 'react';
+import { GoogleGenAI } from '@google/genai';
+
+const ai = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY });
+
+interface ShoppingItem {
+  id: string;
+  item: string;
+  category: string;
+  isSelf: boolean;
+}
+
+interface DiscoverySuiteProps {
+  onExtract: (items: ShoppingItem[]) => void;
+}
+
+export function DiscoverySuite({ onExtract }: DiscoverySuiteProps) {
+  const [images, setImages] = useState<string[]>([]);
+  const [isLoading, setIsLoading] = useState(false);
+  const [refreshKey, setRefreshKey] = useState(0);
+
+  useEffect(() => {
+    let script = document.getElementById('pinterest-sdk') as HTMLScriptElement;
+    if (!script) {
+      script = document.createElement('script');
+      script.id = 'pinterest-sdk';
+      script.src = 'https://assets.pinterest.com/js/pinit.js';
+      script.async = true;
+      script.type = 'text/javascript';
+      document.body.appendChild(script);
+      
+      script.onload = () => {
+        if ((window as any).PinUtils) {
+          (window as any).PinUtils.build();
+        }
+      };
+    } else {
+      if ((window as any).PinUtils) {
+        (window as any).PinUtils.build();
+      }
+    }
+  }, [refreshKey]);
+
+  const handlePaste = (e: React.ClipboardEvent) => {
+    const items = e.clipboardData.items;
+    let handled = false;
+    
+    for (let i = 0; i < items.length; i++) {
+      if (items[i].type.indexOf('image') !== -1) {
+        const file = items[i].getAsFile();
+        if (file) {
+          const reader = new FileReader();
+          reader.onload = (event) => {
+            if (event.target?.result) {
+              setImages(prev => [...prev, event.target!.result as string]);
+            }
+          };
+          reader.readAsDataURL(file);
+          handled = true;
+        }
+      }
+    }
+    if (!handled && images.length === 0) {
+      alert("Please paste an image (Ctrl+V) directly into this area. If image paste fails, provide the 'Copy Link' to the AI so it can scrape it.");
+    }
+  };
+
+  const removeImage = (index: number) => {
+    setImages(prev => prev.filter((_, i) => i !== index));
+  };
+
+  const extractIngredients = async () => {
+    if (images.length === 0) return;
+    setIsLoading(true);
+    try {
+      const parts = images.map(img => {
+        const base64Data = img.split(',')[1];
+        const mimeType = img.split(',')[0].split(':')[1].split(';')[0];
+        return {
+          inlineData: { data: base64Data, mimeType }
+        };
+      });
+
+      const prompt = `Analyze these recipe food images. Extract the ingredients. Prioritize anti-inflammatory, low-glycemic, gut microbiome, and seasonal items (swap items if necessary). 
+      Return JSON strictly in this format:
+      {
+        "ingredients": [
+          { "item": "Name of ingredient", "category": "Bakery" | "Dairy" | "Home" | "Meat" | "Pantry" | "Produce", "isSelf": true_or_false }
+        ]
+      }
+      If the ingredient is geared towards the anti-inflammatory/healthy diet specifically, mark isSelf as true, otherwise false.`;
+
+      const response = await ai.models.generateContent({
+        model: 'gemini-2.5-flash',
+        contents: [...parts, prompt],
+        config: { responseMimeType: 'application/json' }
+      });
+
+      const resultText = response.text;
+      if (resultText) {
+        const parsed = JSON.parse(resultText);
+        const mappedItems = parsed.ingredients.map((ing: any) => ({
+          id: Math.random().toString(36).substring(2, 9),
+          item: ing.item,
+          category: ["Bakery", "Dairy", "Home", "Meat", "Pantry", "Produce"].includes(ing.category) ? ing.category : "Produce",
+          isSelf: Boolean(ing.isSelf)
+        }));
+        onExtract(mappedItems);
+        setImages([]); 
+      }
+    } catch (error) {
+      console.error("Extraction error:", error);
+      alert("Failed to extract ingredients.");
+    } finally {
+      setIsLoading(false);
+    }
+  };
+
+  return (
+    <section>
+      <div className="flex flex-col gap-6">
+
+        {/* Batch Prep */}
+        <div className="pinterest-sidebar bg-brand-card shadow-sm border border-brand-border py-4 px-5 rounded-md flex flex-col hover:border-brand-dim transition-colors">
+          <h3 className="text-[10px] uppercase tracking-[0.2em] text-brand-dim font-medium m-0 mb-4">Recipe Ideas</h3>
+          <div 
+            id="pin-container"
+            className="w-full flex justify-center items-center h-[500px] overflow-hidden" 
+            dangerouslySetInnerHTML={{
+              __html: `<a data-pin-do="embedBoard" data-pin-board-width="400" data-pin-scale-height="600" data-pin-scale-width="115" href="https://www.pinterest.com/briefolstrom/batch-prep/"></a>`
+            }}
+          />
+        </div>
+        
+        {/* Ingredients */}
+        <div className="bg-brand-card shadow-sm border border-brand-border py-6 px-5 rounded-md flex flex-col hover:border-brand-dim transition-colors">
+          <h3 className="text-[10px] uppercase tracking-[0.2em] text-brand-dim font-medium m-0 mb-2">Ingredients</h3>
+          <p className="text-xs text-brand-dim mb-4 font-light">
+            Paste images directly (Ctrl+V)
+          </p>
+          
+          <div 
+            className="flex-1 w-full min-h-[150px] border border-dashed border-brand-border hover:border-brand-accent-primary transition-colors rounded bg-black/5 flex flex-col items-center justify-center p-4 cursor-text relative focus:outline-none"
+            onPaste={handlePaste}
+            tabIndex={0}
+          >
+            {images.length === 0 ? (
+              <div className="text-center text-brand-dim/80 pointer-events-none">
+                <span className="font-light tracking-wide text-sm">Paste (Ctrl+V) images here</span>
+              </div>
+            ) : (
+              <div className="flex flex-wrap gap-3 w-full h-full content-start overflow-y-auto custom-scrollbar">
+                {images.map((img, i) => (
+                  <div key={i} className="relative group w-[80px] h-[80px]">
+                    <img src={img} className="w-full h-full object-cover rounded shadow-sm border border-brand-border" alt={`Pasted ${i}`} />
+                    <button 
+                      onClick={() => removeImage(i)}
+                      className="absolute -top-2 -right-2 bg-brand-bg text-brand-dim w-5 h-5 rounded-full border border-brand-border opacity-0 group-hover:opacity-100 transition-opacity hover:border-brand-text hover:text-brand-text flex items-center justify-center text-[10px] shadow-sm"
+                    >
+                      ✕
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
+          <div className="mt-5 flex justify-end">
+            <button
+              onClick={extractIngredients}
+              disabled={images.length === 0 || isLoading}
+              className="bg-brand-text text-brand-card px-6 py-2.5 rounded font-medium tracking-wide text-sm transition-all disabled:opacity-40 disabled:cursor-not-allowed shadow-sm w-full md:w-auto hover:bg-[#1a1a1a]"
+            >
+              {isLoading ? 'Extracting...' : 'Add to Shopping List'}
+            </button>
+          </div>
+        </div>
+
+      </div>
+    </section>
+  );
+}

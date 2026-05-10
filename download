@@ -1,0 +1,87 @@
+import { useState, useEffect } from 'react';
+import { doc, onSnapshot, setDoc } from 'firebase/firestore';
+import { onAuthStateChanged } from 'firebase/auth';
+import { auth, db } from '../lib/firebase';
+import { ShoppingItem } from '../components/MasterShoppingList';
+
+export function useUserData() {
+  const [items, setItems] = useState<ShoppingItem[]>([]);
+  const [notes, setNotes] = useState<string>('');
+  const [periodStartDate, setPeriodStartDate] = useState<string>('2026-05-01');
+  const [cycleLength, setCycleLength] = useState<number>(28);
+  const [isLoaded, setIsLoaded] = useState(false);
+
+  useEffect(() => {
+    let unsubscribeSnapshot: (() => void) | null = null;
+
+    const unsubscribeAuth = onAuthStateChanged(auth, (user) => {
+      if (unsubscribeSnapshot) {
+        unsubscribeSnapshot();
+        unsubscribeSnapshot = null;
+      }
+
+      if (!user) {
+        setIsLoaded(true);
+        return;
+      }
+
+      const userRef = doc(db, 'users', user.uid);
+      unsubscribeSnapshot = onSnapshot(userRef, (docSnap) => {
+        if (docSnap.exists()) {
+          const data = docSnap.data();
+          if (data.shoppingList) setItems(data.shoppingList);
+          if (data.notes !== undefined) setNotes(data.notes);
+          if (data.periodStartDate !== undefined) setPeriodStartDate(data.periodStartDate);
+          // Fallback to older data key to not break existing instances
+          else if (data.lastPeriodStart !== undefined) setPeriodStartDate(data.lastPeriodStart);
+          if (data.cycleLength !== undefined) setCycleLength(Number(data.cycleLength));
+        }
+        setIsLoaded(true);
+      }, (err) => {
+        console.error("Error fetching user snapshot:", err);
+        setIsLoaded(true);
+      });
+    });
+
+    return () => {
+      unsubscribeAuth();
+      if (unsubscribeSnapshot) {
+        unsubscribeSnapshot();
+      }
+    };
+  }, []);
+
+  const saveToFirestore = async (
+    newItems: ShoppingItem[],
+    newNotes: string,
+    newPeriodStartDate: string = periodStartDate,
+    newCycleLength: number = cycleLength
+  ) => {
+    if (!auth.currentUser) return;
+    const userRef = doc(db, 'users', auth.currentUser.uid);
+    try {
+      await setDoc(userRef, {
+        shoppingList: newItems,
+        notes: newNotes,
+        periodStartDate: newPeriodStartDate,
+        cycleLength: newCycleLength,
+        updatedAt: Date.now()
+      }, { merge: true });
+    } catch(e) {
+      console.error("Failed to save to firestore", e);
+    }
+  };
+
+  return { 
+    items, 
+    setItems, 
+    notes, 
+    setNotes, 
+    periodStartDate, 
+    setPeriodStartDate, 
+    cycleLength, 
+    setCycleLength, 
+    isLoaded, 
+    saveToFirestore 
+  };
+}
